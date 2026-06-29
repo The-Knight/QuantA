@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}QuantA - 数据库概览{% endblock %}
+{% block content %}
+<div class="container-fluid px-4 pt-4 pb-3">
+  <h4 class="mb-4" style="font-weight:700;color:#1a237e;">数据库概览</h4>
+
+  <div class="row g-3 mb-4">
+    <div class="col-md-3">
+      <div class="card stat-card color-blue">
+        <div class="value" id="stat-stocks">--</div>
+        <div class="label">股票总数</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card stat-card color-purple">
+        <div class="value" id="stat-klines">--</div>
+        <div class="label">K线记录</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card stat-card color-green">
+        <div class="value" id="stat-pe">--</div>
+        <div class="label">有财务数据</div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card stat-card color-orange">
+        <div class="value" id="stat-date">--</div>
+        <div class="label">数据日期</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card p-3">
+    <h6 class="section-title">数据表结构</h6>
+    <div class="table-responsive">
+      <table class="table table-hover data-table">
+        <thead><tr><th>表名</th><th>用途</th><th>记录数</th></tr></thead>
+        <tbody>
+          <tr><td><code>stocks</code></td><td>股票基本信息（代码、名称、市场、行业）</td><td id="db-stocks">--</td></tr>
+          <tr><td><code>daily_kline</code></td><td>日K线（开高低收、成交量、换手率、涨跌幅）</td><td id="db-klines">--</td></tr>
+          <tr><td><code>capital_flow</code></td><td>资金流向（主力/超大单/大单/中单/小单净流入）</td><td id="db-flow">--</td></tr>
+          <tr><td><code>financials</code></td><td>财务数据（PE/PB/ROE/营收增速/EPS/BPS）</td><td id="db-fin">--</td></tr>
+          <tr><td><code>backtest_results</code></td><td>回测结果存档</td><td id="db-bt">--</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+  async function loadDbOverview() {
+    const res = await fetch('/api/db_overview');
+    const d = await res.json();
+
+    document.getElementById('stat-stocks').textContent = (d.stock_count || 0).toLocaleString();
+    document.getElementById('stat-klines').textContent = (d.kline_records || 0).toLocaleString();
+    document.getElementById('stat-pe').textContent = (d.financials_with_pe || 0).toLocaleString();
+    document.getElementById('stat-date').textContent = d.latest_kline_date || '--';
+
+    document.getElementById('db-stocks').textContent = (d.stock_count || 0).toLocaleString();
+    document.getElementById('db-klines').textContent = (d.kline_records || 0).toLocaleString();
+    document.getElementById('db-flow').textContent = (d.flow_records || 0).toLocaleString();
+    document.getElementById('db-fin').textContent = (d.financial_records || 0).toLocaleString();
+    document.getElementById('db-bt').textContent = (d.backtest_records || 0).toLocaleString();
+  }
+  loadDbOverview();
+</script>
+{% endblock %}

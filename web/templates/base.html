@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}A股量化分析{% endblock %}</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { background: #f0f2f5; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    .navbar { background: #1a237e; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+    .navbar-brand, .nav-link { color: #fff !important; }
+    .nav-link:hover { color: #bbdefb !important; }
+    .card { border: none; box-shadow: 0 1px 4px rgba(0,0,0,.08); border-radius: 10px; transition: all .25s ease; }
+    .sidebar { min-height: calc(100vh - 56px); background: #fff; }
+    .main-content { min-height: calc(100vh - 56px); }
+    .stat-card { text-align: center; padding: 1.2rem 1rem; border-left: 4px solid transparent; }
+    .stat-card .value { font-size: 1.8rem; font-weight: 700; font-family: "SF Mono", "Cascadia Code", "Consolas", monospace; color: #1a237e; }
+    .stat-card .label { color: #666; font-size: .8rem; text-transform: uppercase; letter-spacing: .5px; margin-top: 4px; }
+    .stat-card:hover { transform: translateY(-2px); box-shadow: 0 4px 15px rgba(0,0,0,.1); }
+    .stat-card.color-blue { border-left-color: #1976d2; }
+    .stat-card.color-blue .value { color: #1976d2; }
+    .stat-card.color-purple { border-left-color: #7b1fa2; }
+    .stat-card.color-purple .value { color: #7b1fa2; }
+    .stat-card.color-green { border-left-color: #388e3c; }
+    .stat-card.color-green .value { color: #388e3c; }
+    .stat-card.color-orange { border-left-color: #f57c00; }
+    .stat-card.color-orange .value { color: #f57c00; }
+    .text-up { color: #e53935; }
+    .text-down { color: #43a047; }
+    .badge-up { background: #fdecea; color: #e53935; padding: 2px 8px; border-radius: 12px; font-size: .82rem; font-weight: 600; }
+    .badge-down { background: #e8f5e9; color: #43a047; padding: 2px 8px; border-radius: 12px; font-size: .82rem; font-weight: 600; }
+    table.data-table th { background: #f8f9fa; font-size: .8rem; text-transform: uppercase; letter-spacing: .3px; color: #555; }
+    table.data-table td { font-size: .9rem; vertical-align: middle; }
+    table.data-table tbody tr { transition: background .15s; }
+    table.data-table tbody tr:hover { background: #f5f8ff; }
+    .section-title { font-size: 1rem; font-weight: 600; color: #333; margin-bottom: 1rem; display: flex; align-items: center; gap: 8px; }
+    .section-title::before { content: ''; display: inline-block; width: 4px; height: 18px; background: #1a237e; border-radius: 2px; }
+    .quick-action { border-left: 3px solid #1976d2; border-radius: 10px; padding: 1.2rem; cursor: pointer; text-decoration: none; color: inherit; display: block; }
+    .quick-action:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,.1); color: inherit; }
+    .quick-action .qa-icon { font-size: 1.6rem; margin-bottom: .5rem; }
+    .quick-action .qa-title { font-weight: 600; font-size: .95rem; }
+    .quick-action .qa-desc { color: #888; font-size: .78rem; margin-top: 2px; }
+    .loading { text-align: center; padding: 3rem; color: #999; }
+    #search-box { max-width: 300px; }
+  </style>
+  {% block extra_css %}{% endblock %}
+</head>
+<body>
+  <nav class="navbar navbar-expand-lg">
+    <div class="container-fluid">
+      <a class="navbar-brand" href="/">
+        <strong>QuantA</strong> <small style="opacity:.7">A股量化分析</small>
+      </a>
+      <div class="d-flex align-items-center">
+        <ul class="navbar-nav me-auto flex-row gap-3">
+          <li class="nav-item"><a class="nav-link" href="/">首页</a></li>
+          <li class="nav-item"><a class="nav-link" href="/db-overview">数据库概览</a></li>
+          <li class="nav-item"><a class="nav-link" href="/screener">选股器</a></li>
+          <li class="nav-item"><a class="nav-link" href="/backtest">回测</a></li>
+        </ul>
+        <form class="d-flex ms-3" onsubmit="return doSearch(event)">
+          <input id="search-box" class="form-control form-control-sm" type="search"
+                 placeholder="搜索代码或名称..." autocomplete="off">
+          <div id="search-results" class="dropdown-menu" style="position:absolute;"></div>
+        </form>
+      </div>
+    </div>
+  </nav>
+
+  <div class="main-content">
+    {% block content %}{% endblock %}
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+  <script>
+    // Global search
+    const searchBox = document.getElementById('search-box');
+    const searchResults = document.getElementById('search-results');
+    let searchTimer;
+    searchBox?.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(async () => {
+        const q = searchBox.value.trim();
+        if (q.length < 1) { searchResults.style.display='none'; return; }
+        const res = await fetch('/api/search?q=' + encodeURIComponent(q));
+        const data = await res.json();
+        if (!data.length) { searchResults.style.display='none'; return; }
+        searchResults.innerHTML = data.map(s =>
+          `<a class="dropdown-item" href="/stock/${s.code}">${s.code} ${s.name}</a>`
+        ).join('');
+        searchResults.style.display = 'block';
+      }, 300);
+    });
+    document.addEventListener('click', () => searchResults.style.display='none');
+    function doSearch(e) { e.preventDefault(); return false; }
+  </script>
+  {% block extra_js %}{% endblock %}
+</body>
+</html>

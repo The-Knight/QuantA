@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}QuantA - 选股器{% endblock %}
+{% block content %}
+<div class="container-fluid p-4">
+  <h4 class="mb-3">多因子选股器</h4>
+  <div class="row g-3">
+    <div class="col-lg-3">
+      <div class="card p-3">
+        <h6>选股条件</h6>
+        <div class="mb-2">
+          <label class="form-label">行业</label>
+          <input type="text" class="form-control form-control-sm" id="s-industry" placeholder="留空=全部">
+        </div>
+        <div class="mb-2">
+          <label class="form-label">Top N</label>
+          <input type="number" class="form-control form-control-sm" id="s-topn" value="30">
+        </div>
+        <hr>
+        <h6>因子权重</h6>
+        <div id="weight-sliders"></div>
+        <button class="btn btn-primary w-100 mt-3" onclick="runScreen()">开始选股</button>
+      </div>
+    </div>
+    <div class="col-lg-9">
+      <div id="screen-loading" class="loading" style="display:none;">正在计算...</div>
+      <div class="card p-3">
+        <div class="d-flex justify-content-between mb-2">
+          <h6>选股结果</h6>
+          <button class="btn btn-sm btn-outline-secondary" onclick="exportCSV()">导出CSV</button>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover data-table" id="screen-table">
+            <thead>
+              <tr>
+                <th>#</th><th>代码</th><th>名称</th><th>行业</th>
+                <th>最新价</th><th>涨跌幅%</th><th>综合分</th>
+                <th>PE分</th><th>PB分</th><th>ROE分</th>
+                <th>资金流分</th><th>换手分</th>
+              </tr>
+            </thead>
+            <tbody id="screen-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+  const FACTORS = [
+    {key:'pe_score', label:'PE'}, {key:'pb_score', label:'PB'},
+    {key:'roe_score', label:'ROE'}, {key:'revenue_growth_score', label:'营收增速'},
+    {key:'profit_growth_score', label:'净利增速'}, {key:'main_fund_flow_score', label:'主力资金'},
+    {key:'turnover_anomaly_score', label:'换手率异动'}, {key:'volume_price_score', label:'量价配合'},
+  ];
+  const sliders = document.getElementById('weight-sliders');
+  FACTORS.forEach(f => {
+    sliders.innerHTML += `
+      <div class="mb-1">
+        <label class="form-label small">${f.label} <span id="v-${f.key}">1</span></label>
+        <input type="range" class="form-range" min="0" max="5" step="0.5" value="1"
+               id="w-${f.key}" oninput="document.getElementById('v-${f.key}').textContent=this.value">
+      </div>`;
+  });
+
+  let lastResults = [];
+  async function runScreen() {
+    document.getElementById('screen-loading').style.display = 'block';
+    const weights = {};
+    FACTORS.forEach(f => { weights[f.key] = parseFloat(document.getElementById('w-'+f.key).value); });
+    const body = {
+      industry: document.getElementById('s-industry').value || null,
+      top_n: parseInt(document.getElementById('s-topn').value) || 30,
+      weights: weights,
+    };
+    const res = await fetch('/api/screen', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const data = await res.json();
+    document.getElementById('screen-loading').style.display = 'none';
+    lastResults = data.results || [];
+    const tbody = document.getElementById('screen-tbody');
+    tbody.innerHTML = lastResults.map(r => `
+      <tr style="cursor:pointer" onclick="location.href='/stock/${r.code}'">
+        <td>${r.rank}</td>
+        <td><a href="/stock/${r.code}">${r.code}</a></td>
+        <td>${r.name}</td><td>${r.industry||''}</td>
+        <td>${r.close ?? '--'}</td>
+        <td class="${(r.pct_change||0)>=0?'text-up':'text-down'}">${r.pct_change?.toFixed(2) ?? '--'}</td>
+        <td><strong>${r.composite_score}</strong></td>
+        <td>${r.pe_score}</td><td>${r.pb_score}</td><td>${r.roe_score}</td>
+        <td>${r.main_fund_flow_score}</td><td>${r.turnover_anomaly_score}</td>
+      </tr>`).join('');
+  }
+
+  function exportCSV() {
+    if (!lastResults.length) return;
+    const headers = Object.keys(lastResults[0]);
+    const csv = [headers.join(',')].concat(lastResults.map(r => headers.map(h => r[h]??'').join(','))).join('\n');
+    const blob = new Blob(['\ufeff'+csv], {type:'text/csv;charset=utf-8'});
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = 'screener_result.csv'; a.click();
+  }
+</script>
+{% endblock %}

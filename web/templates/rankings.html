@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}QuantA - 排行榜{% endblock %}
+{% block content %}
+<div class="container-fluid px-4 pt-4 pb-3">
+  <div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+      <h4 class="mb-1" style="font-weight:700;color:#1a237e;">排行榜</h4>
+      <small class="text-muted" id="rankings-date"></small>
+    </div>
+  </div>
+
+  <!-- Tab Buttons -->
+  <div class="d-flex gap-2 mb-3">
+    <button class="btn rank-tab active" onclick="switchTab('gainers', this)">涨幅榜</button>
+    <button class="btn rank-tab" onclick="switchTab('losers', this)">跌幅榜</button>
+    <button class="btn rank-tab" onclick="switchTab('volume', this)">成交额</button>
+  </div>
+
+  <!-- Ranking Table -->
+  <div class="card p-0">
+    <div class="table-responsive">
+      <table class="table table-hover data-table mb-0">
+        <thead id="rank-full-thead"></thead>
+        <tbody id="rank-full-tbody">
+          <tr><td colspan="6" class="text-center text-muted py-5">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<style>
+  .rank-tab { border: none; background: #f0f2f5; color: #666; font-size: .85rem; font-weight: 500; border-radius: 8px; padding: 8px 20px; transition: all .2s; }
+  .rank-tab.active { background: #1a237e; color: #fff; }
+  .rank-tab:hover:not(.active) { background: #e0e3e8; }
+</style>
+{% endblock %}
+{% block extra_js %}
+<script>
+  let rankData = {};
+  let currentTab = 'gainers';
+
+  const TABS = {
+    gainers: {
+      thead: '<tr><th style="width:50px;">#</th><th>代码</th><th>名称</th><th class="text-end">最新价</th><th class="text-end">涨跌幅</th><th class="text-end">成交额</th></tr>',
+    },
+    losers: {
+      thead: '<tr><th style="width:50px;">#</th><th>代码</th><th>名称</th><th class="text-end">最新价</th><th class="text-end">涨跌幅</th><th class="text-end">成交额</th></tr>',
+    },
+    volume: {
+      thead: '<tr><th style="width:50px;">#</th><th>代码</th><th>名称</th><th class="text-end">最新价</th><th class="text-end">成交额</th><th class="text-end">涨跌幅</th></tr>',
+    }
+  };
+
+  function fmtAmt(v) {
+    if (v >= 1e12) return (v / 1e12).toFixed(2) + '万亿';
+    if (v >= 1e8) return (v / 1e8).toFixed(2) + '亿';
+    if (v >= 1e4) return (v / 1e4).toFixed(0) + '万';
+    return v.toFixed(0);
+  }
+
+  function switchTab(tab, btn) {
+    document.querySelectorAll('.rank-tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentTab = tab;
+    renderTable(tab);
+  }
+
+  function renderTable(tab) {
+    const list = rankData[tab] || [];
+    const isVol = tab === 'volume';
+    document.getElementById('rank-full-thead').innerHTML = TABS[tab].thead;
+    const tbody = document.getElementById('rank-full-tbody');
+    if (!list.length) { tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-5">暂无数据</td></tr>'; return; }
+    tbody.innerHTML = list.map((s, i) => {
+      const pct = s.pct_change || 0;
+      const pctBadge = `<span class="${pct >= 0 ? 'badge-up' : 'badge-down'}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span>`;
+      const amt = `<span style="font-family:monospace;font-size:.85rem;">${fmtAmt(s.amount)}</span>`;
+      const close = s.close != null ? s.close.toFixed(2) : '--';
+      if (isVol) {
+        return `<tr><td class="text-muted">${i+1}</td><td><a href="/stock/${s.code}" style="font-weight:500;">${s.code}</a></td><td>${s.name}</td><td class="text-end" style="font-family:monospace;">${close}</td><td class="text-end">${amt}</td><td class="text-end">${pctBadge}</td></tr>`;
+      }
+      return `<tr><td class="text-muted">${i+1}</td><td><a href="/stock/${s.code}" style="font-weight:500;">${s.code}</a></td><td>${s.name}</td><td class="text-end" style="font-family:monospace;">${close}</td><td class="text-end">${pctBadge}</td><td class="text-end">${amt}</td></tr>`;
+    }).join('');
+  }
+
+  async function loadData() {
+    const urlParam = new URLSearchParams(window.location.search).get('tab');
+    const res = await fetch('/api/rankings?limit=500');
+    const d = await res.json();
+    document.getElementById('rankings-date').textContent = '数据日期：' + (d.today || '--');
+    rankData = { gainers: d.top_gainers || [], losers: d.top_losers || [], volume: d.top_volume || [] };
+    const initTab = urlParam && TABS[urlParam] ? urlParam : 'gainers';
+    document.querySelectorAll('.rank-tab').forEach(b => {
+      if ((initTab === 'gainers' && b.textContent.includes('涨幅')) ||
+          (initTab === 'losers' && b.textContent.includes('跌幅')) ||
+          (initTab === 'volume' && b.textContent.includes('成交'))) b.click();
+    });
+  }
+
+  loadData();
+</script>
+{% endblock %}

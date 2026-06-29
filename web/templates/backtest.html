@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}QuantA - 回测{% endblock %}
+{% block content %}
+<div class="container-fluid p-4">
+  <h4 class="mb-3">策略回测</h4>
+  <div class="row g-3">
+    <div class="col-lg-3">
+      <div class="card p-3">
+        <h6>参数配置</h6>
+        <div class="mb-2">
+          <label class="form-label">股票代码</label>
+          <input type="text" class="form-control form-control-sm" id="bt-code" value="000001">
+        </div>
+        <div class="mb-2">
+          <label class="form-label">策略</label>
+          <select class="form-select form-select-sm" id="bt-strategy"></select>
+        </div>
+        <div id="bt-params"></div>
+        <div class="mb-2">
+          <label class="form-label">起始日期</label>
+          <input type="date" class="form-control form-control-sm" id="bt-start" value="2023-01-01">
+        </div>
+        <div class="mb-2">
+          <label class="form-label">截止日期</label>
+          <input type="date" class="form-control form-control-sm" id="bt-end" value="2026-12-31">
+        </div>
+        <div class="mb-2">
+          <label class="form-label">初始资金</label>
+          <input type="number" class="form-control form-control-sm" id="bt-capital" value="1000000">
+        </div>
+        <button class="btn btn-primary w-100 mt-2" onclick="runBacktest()">运行回测</button>
+      </div>
+    </div>
+    <div class="col-lg-9">
+      <div id="bt-loading" class="loading" style="display:none;">正在回测...</div>
+      <!-- Metrics -->
+      <div class="row g-3 mb-3" id="bt-metrics" style="display:none;">
+        <div class="col-md-2"><div class="card stat-card"><div class="value" id="m-total">--</div><div class="label">总收益%</div></div></div>
+        <div class="col-md-2"><div class="card stat-card"><div class="value" id="m-annual">--</div><div class="label">年化%</div></div></div>
+        <div class="col-md-2"><div class="card stat-card"><div class="value text-down" id="m-dd">--</div><div class="label">最大回撤%</div></div></div>
+        <div class="col-md-2"><div class="card stat-card"><div class="value" id="m-sharpe">--</div><div class="label">夏普比</div></div></div>
+        <div class="col-md-2"><div class="card stat-card"><div class="value" id="m-winrate">--</div><div class="label">胜率%</div></div></div>
+        <div class="col-md-2"><div class="card stat-card"><div class="value" id="m-trades">--</div><div class="label">交易次数</div></div></div>
+      </div>
+      <!-- Equity curve -->
+      <div class="card p-3 mb-3">
+        <div id="equity-chart" style="height:350px;"></div>
+      </div>
+      <!-- Trades -->
+      <div class="card p-3">
+        <h6>交易明细</h6>
+        <div class="table-responsive" style="max-height:300px;overflow:auto;">
+          <table class="table table-sm data-table" id="trade-table">
+            <thead><tr><th>日期</th><th>操作</th><th>价格</th><th>股数</th><th>盈亏%</th></tr></thead>
+            <tbody id="trade-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+  // Load strategies
+  async function loadStrategies() {
+    const res = await fetch('/api/strategies');
+    const data = await res.json();
+    const sel = document.getElementById('bt-strategy');
+    sel.innerHTML = data.map(s => `<option value="${s.key}" data-params='${JSON.stringify(s.params)}'>${s.name} - ${s.desc}</option>`).join('');
+    renderParams();
+    sel.addEventListener('change', renderParams);
+  }
+
+  function renderParams() {
+    const opt = document.getElementById('bt-strategy').selectedOptions[0];
+    const params = JSON.parse(opt?.dataset.params || '[]');
+    const div = document.getElementById('bt-params');
+    div.innerHTML = params.map(p =>
+      `<div class="mb-2"><label class="form-label">${p.label}</label>
+       <input type="number" class="form-control form-control-sm" id="p-${p.key}" value="${p.default}"></div>`
+    ).join('');
+  }
+
+  async function runBacktest() {
+    document.getElementById('bt-loading').style.display = 'block';
+    document.getElementById('bt-metrics').style.display = 'none';
+    // Collect params
+    const opt = document.getElementById('bt-strategy').selectedOptions[0];
+    const paramDefs = JSON.parse(opt?.dataset.params || '[]');
+    const params = {};
+    paramDefs.forEach(p => { params[p.key] = parseInt(document.getElementById('p-'+p.key).value); });
+
+    const body = {
+      code: document.getElementById('bt-code').value.trim(),
+      strategy: document.getElementById('bt-strategy').value,
+      params: params,
+      start_date: document.getElementById('bt-start').value,
+      end_date: document.getElementById('bt-end').value,
+      initial_capital: parseFloat(document.getElementById('bt-capital').value),
+    };
+    const res = await fetch('/api/backtest', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const data = await res.json();
+    document.getElementById('bt-loading').style.display = 'none';
+
+    if (data.error) { alert(data.error); return; }
+
+    document.getElementById('bt-metrics').style.display = 'flex';
+    document.getElementById('m-total').textContent = data.total_return.toFixed(2);
+    document.getElementById('m-annual').textContent = data.annual_return.toFixed(2);
+    document.getElementById('m-dd').textContent = data.max_drawdown.toFixed(2);
+    document.getElementById('m-sharpe').textContent = data.sharpe.toFixed(3);
+    document.getElementById('m-winrate').textContent = data.win_rate.toFixed(1);
+    document.getElementById('m-trades').textContent = data.trade_count;
+
+    // Equity chart
+    if (data.equity_curve?.length) {
+      const ec = data.equity_curve;
+      const chart = echarts.init(document.getElementById('equity-chart'));
+      chart.setOption({
+        tooltip: {trigger:'axis'},
+        xAxis: {type:'category', data: ec.map(e=>e.date), axisLabel:{fontSize:10}},
+        yAxis: {type:'value', name:'净值', min:'dataMin'},
+        series: [{type:'line', data: ec.map(e=>e.value), lineStyle:{width:1.5}, areaStyle:{opacity:0.1}, symbol:'none'}],
+        grid: {left:60, right:20, top:30, bottom:30},
+        dataZoom: [{type:'inside'}],
+      });
+    }
+
+    // Trades
+    const tbody = document.getElementById('trade-tbody');
+    tbody.innerHTML = (data.trades||[]).map(t =>
+      `<tr><td>${t.date}</td>
+       <td class="${t.action==='BUY'?'text-up':'text-down'}">${t.action}</td>
+       <td>${t.price}</td><td>${t.shares}</td>
+       <td>${t.pnl_pct != null ? t.pnl_pct.toFixed(2)+'%' : '--'}</td></tr>`
+    ).join('');
+  }
+
+  loadStrategies();
+</script>
+{% endblock %}

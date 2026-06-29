@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} - 个股分析{% endblock %}
+{% block content %}
+<div class="container-fluid p-4">
+  <div class="d-flex align-items-center mb-3">
+    <h4 id="stock-title">{{ code }}</h4>
+    <span id="stock-price" class="ms-3 fs-5"></span>
+    <span id="stock-pct" class="ms-2"></span>
+  </div>
+
+  <div class="row g-3">
+    <!-- Left: Charts -->
+    <div class="col-lg-9">
+      <div class="card p-3 mb-3">
+        <div class="d-flex gap-2 mb-2">
+          <button class="btn btn-sm btn-outline-secondary active" onclick="setOverlay('ma',this)">均线</button>
+          <button class="btn btn-sm btn-outline-secondary" onclick="setOverlay('boll',this)">布林带</button>
+          <button class="btn btn-sm btn-outline-secondary" onclick="setOverlay('none',this)">无</button>
+          <span class="ms-auto"></span>
+          <button class="btn btn-sm btn-outline-secondary active" onclick="setSubChart('macd',this)">MACD</button>
+          <button class="btn btn-sm btn-outline-secondary" onclick="setSubChart('rsi',this)">RSI</button>
+          <button class="btn btn-sm btn-outline-secondary" onclick="setSubChart('kdj',this)">KDJ</button>
+        </div>
+        <div id="kline-chart" style="height:500px;"></div>
+      </div>
+      <div class="card p-3">
+        <h6>资金流向 (近20日)</h6>
+        <div id="flow-chart" style="height:250px;"></div>
+      </div>
+    </div>
+
+    <!-- Right: Info panel -->
+    <div class="col-lg-3">
+      <div class="card p-3 mb-3">
+        <h6>最新行情</h6>
+        <table class="table table-sm" id="info-table">
+          <tbody>
+            <tr><td>开盘</td><td id="info-open">--</td></tr>
+            <tr><td>最高</td><td id="info-high">--</td></tr>
+            <tr><td>最低</td><td id="info-low">--</td></tr>
+            <tr><td>收盘</td><td id="info-close">--</td></tr>
+            <tr><td>换手率</td><td id="info-turnover">--</td></tr>
+            <tr><td>涨跌幅</td><td id="info-pct">--</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card p-3 mb-3">
+        <h6>基本面</h6>
+        <table class="table table-sm" id="fin-table">
+          <tbody>
+            <tr><td>市盈率</td><td id="fin-pe">--</td></tr>
+            <tr><td>市净率</td><td id="fin-pb">--</td></tr>
+            <tr><td>净资产收益率</td><td id="fin-roe">--</td></tr>
+            <tr><td>营收增速</td><td id="fin-rev">--</td></tr>
+            <tr><td>净利增速</td><td id="fin-profit">--</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card p-3">
+        <h6>指标概览</h6>
+        <table class="table table-sm" id="ind-table">
+          <tbody>
+            <tr><td>DIF</td><td id="ind-dif">--</td></tr>
+            <tr><td>DEA</td><td id="ind-dea">--</td></tr>
+            <tr><td>MACD</td><td id="ind-macd">--</td></tr>
+            <tr><td>RSI(6)</td><td id="ind-rsi">--</td></tr>
+            <tr><td>K / D / J</td><td id="ind-kdj">--</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script src="/static/js/charts.js"></script>
+<script>
+  const CODE = '{{ code }}';
+  let klineData = null;
+  let currentOverlay = 'ma';
+  let currentSub = 'macd';
+
+  async function loadKline() {
+    const res = await fetch(`/api/kline/${CODE}?days=1000`);
+    klineData = await res.json();
+    if (klineData.error) return;
+
+    // Update title & info
+    const st = klineData.stock || {};
+    document.getElementById('stock-title').textContent = `${st.name || CODE} (${CODE})`;
+    const lat = klineData.latest || {};
+    if (lat.close !== undefined) {
+      document.getElementById('stock-price').textContent = lat.close.toFixed(2);
+      const pct = lat.pct_change || 0;
+      const cls = pct >= 0 ? 'text-up' : 'text-down';
+      document.getElementById('stock-pct').innerHTML = `<span class="${cls}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span>`;
+      document.getElementById('info-open').textContent = (lat.open||0).toFixed(2);
+      document.getElementById('info-high').textContent = (lat.high||0).toFixed(2);
+      document.getElementById('info-low').textContent = (lat.low||0).toFixed(2);
+      document.getElementById('info-close').textContent = (lat.close||0).toFixed(2);
+      document.getElementById('info-turnover').textContent = (lat.turnover_rate||0).toFixed(2) + '%';
+      document.getElementById('info-pct').textContent = pct.toFixed(2) + '%';
+    }
+
+    // Financials
+    const fin = klineData.financial || {};
+    document.getElementById('fin-pe').textContent = fin.pe_ttm?.toFixed(1) || '--';
+    document.getElementById('fin-pb').textContent = fin.pb?.toFixed(2) || '--';
+    document.getElementById('fin-roe').textContent = fin.roe?.toFixed(1) + '%' || '--';
+    document.getElementById('fin-rev').textContent = fin.revenue_yoy?.toFixed(1) + '%' || '--';
+    document.getElementById('fin-profit').textContent = fin.net_profit_yoy?.toFixed(1) + '%' || '--';
+
+    // Indicators
+    const len = klineData.dif?.length || 0;
+    if (len > 0) {
+      document.getElementById('ind-dif').textContent = klineData.dif[len-1]?.toFixed(4);
+      document.getElementById('ind-dea').textContent = klineData.dea[len-1]?.toFixed(4);
+      document.getElementById('ind-macd').textContent = klineData.macd[len-1]?.toFixed(4);
+      document.getElementById('ind-rsi').textContent = klineData.rsi6[len-1]?.toFixed(2);
+      document.getElementById('ind-kdj').textContent =
+        `${klineData.k[len-1]?.toFixed(1)} / ${klineData.d[len-1]?.toFixed(1)} / ${klineData.j[len-1]?.toFixed(1)}`;
+    }
+
+    renderKlineChart('kline-chart', klineData, currentOverlay, currentSub);
+  }
+
+  async function loadFlow() {
+    const res = await fetch(`/api/fund_flow/${CODE}`);
+    const data = await res.json();
+    if (data.error || !data.dates?.length) return;
+    renderFlowChart('flow-chart', data);
+  }
+
+  function setOverlay(type, btn) {
+    currentOverlay = type;
+    btn.parentElement.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    if (klineData) renderKlineChart('kline-chart', klineData, currentOverlay, currentSub);
+  }
+
+  function setSubChart(type, btn) {
+    currentSub = type;
+    btn.parentElement.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    if (klineData) renderKlineChart('kline-chart', klineData, currentOverlay, currentSub);
+  }
+
+  loadKline();
+  loadFlow();
+</script>
+{% endblock %}

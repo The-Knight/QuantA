@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% block title %}QuantA - 首页{% endblock %}
+{% block content %}
+<div class="container-fluid px-4 pt-4 pb-3">
+  <!-- Header -->
+  <div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+      <h4 class="mb-1" style="font-weight:700;color:#1a237e;">市场概览</h4>
+      <small class="text-muted" id="overview-date"></small>
+    </div>
+  </div>
+
+  <!-- Quick Search -->
+  <div class="row g-3 mb-4">
+    <div class="col-md-4">
+      <div class="card" style="padding:1rem;">
+        <div class="input-group">
+          <span class="input-group-text" style="border-radius:8px 0 0 8px;background:#fff;"><svg width="16" height="16" fill="none" stroke="#999" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg></span>
+          <input type="text" class="form-control" id="quick-code" placeholder="输入代码或名称" style="border-radius:0 8px 8px 0;font-size:.9rem;" autocomplete="off">
+          <div id="quick-suggestions" class="dropdown-menu" style="width:100%;border-radius:0 0 8px 8px;z-index:100;max-height:200px;overflow:auto;"></div>
+        </div>
+        <button class="btn btn-primary w-100 mt-2" style="border-radius:8px;font-size:.85rem;" onclick="quickGo()">查看 K 线</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Actions -->
+  <div class="section-title">快捷入口</div>
+  <div class="row g-3 mb-4">
+    <div class="col-md-4">
+      <a href="/screener" class="quick-action card" style="border-left-color:#1976d2;">
+        <div class="qa-icon">&#128269;</div>
+        <div class="qa-title">多因子选股</div>
+        <div class="qa-desc">基于PE/PB/ROE/资金流等8大因子综合评分筛选</div>
+      </a>
+    </div>
+    <div class="col-md-4">
+      <a href="/backtest" class="quick-action card" style="border-left-color:#7b1fa2;">
+        <div class="qa-icon">&#128200;</div>
+        <div class="qa-title">策略回测</div>
+        <div class="qa-desc">双均线金叉/MACD金叉/RSI超卖等策略历史验证</div>
+      </a>
+    </div>
+    <div class="col-md-4">
+      <div class="quick-action card" style="border-left-color:#388e3c;cursor:default;" onclick="document.getElementById('quick-code').focus()">
+        <div class="qa-icon">&#128202;</div>
+        <div class="qa-title">个股分析</div>
+        <div class="qa-desc">K线图+技术指标+资金流向+基本面一站式分析</div>
+      </a>
+    </div>
+  </div>
+
+  <!-- Index Quotes -->
+  <div class="section-title">指数行情</div>
+  <div class="row g-3 mb-4" id="index-quotes"></div>
+
+  <!-- Three Rankings Side by Side -->
+  <div class="row g-3">
+    <!-- 涨幅榜 -->
+    <div class="col-lg-4">
+      <div class="card p-0 h-100">
+        <div class="rank-header rank-header-red">涨幅榜</div>
+        <div class="table-responsive">
+          <table class="table table-hover data-table mb-0">
+            <thead><tr><th style="width:36px;">#</th><th>代码</th><th>名称</th><th class="text-end">最新价</th><th class="text-end">涨跌幅</th></tr></thead>
+            <tbody id="rank-gainers"></tbody>
+          </table>
+        </div>
+        <div class="text-center py-2"><a href="/rankings?tab=gainers" class="btn btn-sm btn-outline-primary" style="border-radius:6px;font-size:.82rem;">查看更多 &rarr;</a></div>
+      </div>
+    </div>
+    <!-- 跌幅榜 -->
+    <div class="col-lg-4">
+      <div class="card p-0 h-100">
+        <div class="rank-header rank-header-green">跌幅榜</div>
+        <div class="table-responsive">
+          <table class="table table-hover data-table mb-0">
+            <thead><tr><th style="width:36px;">#</th><th>代码</th><th>名称</th><th class="text-end">最新价</th><th class="text-end">涨跌幅</th></tr></thead>
+            <tbody id="rank-losers"></tbody>
+          </table>
+        </div>
+        <div class="text-center py-2"><a href="/rankings?tab=losers" class="btn btn-sm btn-outline-primary" style="border-radius:6px;font-size:.82rem;">查看更多 &rarr;</a></div>
+      </div>
+    </div>
+    <!-- 成交额 -->
+    <div class="col-lg-4">
+      <div class="card p-0 h-100">
+        <div class="rank-header rank-header-blue">成交额</div>
+        <div class="table-responsive">
+          <table class="table table-hover data-table mb-0">
+            <thead><tr><th style="width:36px;">#</th><th>代码</th><th>名称</th><th class="text-end">最新价</th><th class="text-end">成交额</th></tr></thead>
+            <tbody id="rank-volume"></tbody>
+          </table>
+        </div>
+        <div class="text-center py-2"><a href="/rankings?tab=volume" class="btn btn-sm btn-outline-primary" style="border-radius:6px;font-size:.82rem;">查看更多 &rarr;</a></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .rank-header {
+    padding: 10px 16px; font-weight: 600; font-size: .9rem; border-bottom: 2px solid #eee;
+  }
+  .rank-header-red { color: #e53935; border-bottom-color: #e53935; }
+  .rank-header-green { color: #43a047; border-bottom-color: #43a047; }
+  .rank-header-blue { color: #1976d2; border-bottom-color: #1976d2; }
+  .index-card { padding: 1rem; }
+  .index-name { font-size: .85rem; color: #666; font-weight: 500; }
+  .index-close { font-size: 1.5rem; font-weight: 700; font-family: "SF Mono", "Cascadia Code", "Consolas", monospace; margin: 4px 0; }
+  .index-change { font-size: .85rem; font-family: monospace; }
+  .index-vol { font-size: .75rem; color: #999; margin-top: 8px; }
+</style>
+{% endblock %}
+{% block extra_js %}
+<script>
+  function formatAmount(val) {
+    if (val >= 1e12) return (val / 1e12).toFixed(2) + '万亿';
+    if (val >= 1e8) return (val / 1e8).toFixed(2) + '亿';
+    if (val >= 1e4) return (val / 1e4).toFixed(0) + '万';
+    return val.toFixed(0);
+  }
+
+  function renderList(tbodyId, list, showAmount) {
+    const tbody = document.getElementById(tbodyId);
+    if (!list || !list.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-3">暂无数据</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map((s, i) => {
+      const pct = s.pct_change || 0;
+      const lastCol = showAmount
+        ? `<td class="text-end" style="font-family:monospace;font-size:.82rem;">${formatAmount(s.amount)}</td>`
+        : `<td class="text-end"><span class="${pct >= 0 ? 'badge-up' : 'badge-down'}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span></td>`;
+      return `<tr>
+        <td class="text-muted">${i + 1}</td>
+        <td><a href="/stock/${s.code}" style="font-weight:500;font-size:.85rem;">${s.code}</a></td>
+        <td style="font-size:.85rem;">${s.name}</td>
+        <td class="text-end" style="font-family:monospace;font-size:.82rem;">${s.close != null ? s.close.toFixed(2) : '--'}</td>
+        ${lastCol}
+      </tr>`;
+    }).join('');
+  }
+
+  async function loadOverview() {
+    const res = await fetch('/api/market_overview');
+    const d = await res.json();
+    document.getElementById('overview-date').textContent = '数据日期：' + (d.today || '--');
+    renderList('rank-gainers', d.top_gainers, false);
+    renderList('rank-losers', d.top_losers, false);
+    renderList('rank-volume', d.top_volume, true);
+  }
+
+  async function loadIndexQuotes() {
+    const container = document.getElementById('index-quotes');
+    try {
+      const res = await fetch('/api/index_quotes');
+      const d = await res.json();
+      const indices = d.indices || [];
+      if (!indices.length) {
+        container.innerHTML = '<div class="col-12 text-muted text-center py-3">暂无指数数据</div>';
+        return;
+      }
+      container.innerHTML = indices.map(idx => {
+        const pct = idx.pct_change || 0;
+        const isUp = pct >= 0;
+        const colorClass = isUp ? 'text-up' : 'text-down';
+        const bgColor = isUp ? '#fdecea' : '#e8f5e9';
+        const sign = isUp ? '+' : '';
+        const amountStr = idx.amount ? formatAmount(idx.amount) : '--';
+        return `<div class="col">
+          <div class="card index-card" style="border-top:3px solid ${isUp ? '#e53935' : '#43a047'};">
+            <div class="d-flex justify-content-between align-items-start">
+              <div>
+                <div class="index-name">${idx.name}</div>
+                <div class="index-close ${colorClass}">${idx.close != null ? idx.close.toFixed(2) : '--'}</div>
+              </div>
+              <span class="badge ${isUp ? 'badge-up' : 'badge-down'}" style="font-size:.85rem;">${sign}${pct.toFixed(2)}%</span>
+            </div>
+            <div class="index-change ${colorClass}">${sign}${idx.change != null ? idx.change.toFixed(2) : '--'}</div>
+            <div class="index-vol">成交额 ${amountStr}</div>
+          </div>
+        </div>`;
+      }).join('');
+    } catch (e) {
+      container.innerHTML = '<div class="col-12 text-muted text-center py-3">加载指数数据失败</div>';
+    }
+  }
+
+  async function loadQuickSuggestions() {
+    const code = document.getElementById('quick-code').value.trim();
+    const box = document.getElementById('quick-suggestions');
+    if (code.length < 1) { box.style.display = 'none'; return; }
+    const res = await fetch('/api/search?q=' + encodeURIComponent(code));
+    const data = await res.json();
+    if (!data.length) { box.style.display = 'none'; return; }
+    box.innerHTML = data.slice(0, 8).map(s =>
+      `<a class="dropdown-item" href="/stock/${s.code}" style="font-size:.85rem;">${s.code} ${s.name}</a>`
+    ).join('');
+    box.style.display = 'block';
+  }
+
+  function quickGo() {
+    const code = document.getElementById('quick-code').value.trim();
+    if (code) window.location.href = '/stock/' + code;
+  }
+
+  let _qt;
+  document.getElementById('quick-code').addEventListener('input', () => {
+    clearTimeout(_qt);
+    _qt = setTimeout(loadQuickSuggestions, 300);
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#quick-code') && !e.target.closest('#quick-suggestions'))
+      document.getElementById('quick-suggestions').style.display = 'none';
+  });
+  document.getElementById('quick-code').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') quickGo();
+  });
+
+  loadOverview();
+  loadIndexQuotes();
+</script>
+{% endblock %}
