@@ -38,3 +38,9 @@ async def db_overview_page(request: Request):
 @router.get("/rankings")
 async def rankings_page(request: Request):
     return templates.TemplateResponse(request, "rankings.html", context={})
+
+
+@router.get("/backtest-history")
+@router.get("/backtest_history")   # alias (underscore) for convenience
+async def backtest_history_page(request: Request):
+    return templates.TemplateResponse(request, "backtest_history.html", context={})

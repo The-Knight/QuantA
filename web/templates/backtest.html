@@ -28,7 +28,23 @@
           <label class="form-label">初始资金</label>
           <input type="number" class="form-control form-control-sm" id="bt-capital" value="1000000">
         </div>
-        <button class="btn btn-primary w-100 mt-2" onclick="runBacktest()">运行回测</button>
+        <hr class="my-2">
+        <h6 class="text-muted">风险控制（可留空）</h6>
+        <div class="row g-2">
+          <div class="col-4">
+            <label class="form-label" style="font-size:.78rem;">止损%</label>
+            <input type="number" class="form-control form-control-sm" id="bt-stop-loss" placeholder="如 8">
+          </div>
+          <div class="col-4">
+            <label class="form-label" style="font-size:.78rem;">止盈%</label>
+            <input type="number" class="form-control form-control-sm" id="bt-take-profit" placeholder="如 20">
+          </div>
+          <div class="col-4">
+            <label class="form-label" style="font-size:.78rem;">移动止盈%</label>
+            <input type="number" class="form-control form-control-sm" id="bt-trailing" placeholder="如 15">
+          </div>
+        </div>
+        <button class="btn btn-primary w-100 mt-3" onclick="runBacktest()">运行回测</button>
       </div>
     </div>
     <div class="col-lg-9">
@@ -51,7 +67,7 @@
         <h6>交易明细</h6>
         <div class="table-responsive" style="max-height:300px;overflow:auto;">
           <table class="table table-sm data-table" id="trade-table">
-            <thead><tr><th>日期</th><th>操作</th><th>价格</th><th>股数</th><th>盈亏%</th></tr></thead>
+            <thead><tr><th>日期</th><th>操作</th><th>价格</th><th>股数</th><th>盈亏%</th><th>原因</th></tr></thead>
             <tbody id="trade-tbody"></tbody>
           </table>
         </div>
@@ -98,6 +114,9 @@
       start_date: document.getElementById('bt-start').value,
       end_date: document.getElementById('bt-end').value,
       initial_capital: parseFloat(document.getElementById('bt-capital').value),
+      stop_loss_pct: parseFloat(document.getElementById('bt-stop-loss').value) || null,
+      take_profit_pct: parseFloat(document.getElementById('bt-take-profit').value) || null,
+      trailing_stop_pct: parseFloat(document.getElementById('bt-trailing').value) || null,
     };
     const res = await fetch('/api/backtest', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
     const data = await res.json();
@@ -129,12 +148,17 @@
 
     // Trades
     const tbody = document.getElementById('trade-tbody');
-    tbody.innerHTML = (data.trades||[]).map(t =>
-      `<tr><td>${t.date}</td>
+    tbody.innerHTML = (data.trades||[]).map(t => {
+      const reason = t.reason || (t.action === 'BUY' ? '' : 'signal');
+      const badge = t.action === 'SELL' && reason !== 'signal'
+        ? `<span class="badge-up" style="font-size:.7rem;">${reason}</span>`
+        : (reason ? `<span class="text-muted" style="font-size:.75rem;">${reason}</span>` : '');
+      return `<tr><td>${t.date}</td>
        <td class="${t.action==='BUY'?'text-up':'text-down'}">${t.action}</td>
        <td>${t.price}</td><td>${t.shares}</td>
-       <td>${t.pnl_pct != null ? t.pnl_pct.toFixed(2)+'%' : '--'}</td></tr>`
-    ).join('');
+       <td>${t.pnl_pct != null ? t.pnl_pct.toFixed(2)+'%' : '--'}</td>
+       <td>${badge}</td></tr>`;
+    }).join('');
   }
 
   loadStrategies();

@@ -11,18 +11,33 @@
   <div class="row g-3">
     <!-- Left: Charts -->
     <div class="col-lg-9">
+      <!-- Chart type tabs -->
       <div class="card p-3 mb-3">
         <div class="d-flex gap-2 mb-2">
-          <button class="btn btn-sm btn-outline-secondary active" onclick="setOverlay('ma',this)">均线</button>
-          <button class="btn btn-sm btn-outline-secondary" onclick="setOverlay('boll',this)">布林带</button>
-          <button class="btn btn-sm btn-outline-secondary" onclick="setOverlay('none',this)">无</button>
-          <span class="ms-auto"></span>
-          <button class="btn btn-sm btn-outline-secondary active" onclick="setSubChart('macd',this)">MACD</button>
-          <button class="btn btn-sm btn-outline-secondary" onclick="setSubChart('rsi',this)">RSI</button>
-          <button class="btn btn-sm btn-outline-secondary" onclick="setSubChart('kdj',this)">KDJ</button>
+          <button class="btn btn-sm btn-primary active" id="tab-minute" onclick="switchChart('minute',this)">分时</button>
+          <button class="btn btn-sm btn-outline-secondary" id="tab-kline" onclick="switchChart('kline',this)">K线</button>
         </div>
-        <div id="kline-chart" style="height:500px;"></div>
+
+        <!-- Minute chart (shown by default) -->
+        <div id="minute-section">
+          <div id="minute-chart" style="height:500px;"></div>
+        </div>
+
+        <!-- K-line chart (hidden by default) -->
+        <div id="kline-section" style="display:none;">
+          <div class="d-flex gap-2 mb-2">
+            <button class="btn btn-sm btn-outline-secondary active" onclick="setOverlay('ma',this)">均线</button>
+            <button class="btn btn-sm btn-outline-secondary" onclick="setOverlay('boll',this)">布林带</button>
+            <button class="btn btn-sm btn-outline-secondary" onclick="setOverlay('none',this)">无</button>
+            <span class="ms-auto"></span>
+            <button class="btn btn-sm btn-outline-secondary active" onclick="setSubChart('macd',this)">MACD</button>
+            <button class="btn btn-sm btn-outline-secondary" onclick="setSubChart('rsi',this)">RSI</button>
+            <button class="btn btn-sm btn-outline-secondary" onclick="setSubChart('kdj',this)">KDJ</button>
+          </div>
+          <div id="kline-chart" style="height:500px;"></div>
+        </div>
       </div>
+
       <div class="card p-3">
         <h6>资金流向 (近20日)</h6>
         <div id="flow-chart" style="height:250px;"></div>
@@ -77,8 +92,37 @@
 <script>
   const CODE = '{{ code }}';
   let klineData = null;
+  let minuteData = null;
   let currentOverlay = 'ma';
   let currentSub = 'macd';
+  let currentChart = 'minute';
+
+  function switchChart(type, btn) {
+    currentChart = type;
+    document.querySelectorAll('#tab-minute,#tab-kline').forEach(b => {
+      b.className = 'btn btn-sm btn-outline-secondary';
+    });
+    btn.className = 'btn btn-sm btn-primary active';
+    if (type === 'minute') {
+      document.getElementById('minute-section').style.display = '';
+      document.getElementById('kline-section').style.display = 'none';
+    } else {
+      document.getElementById('minute-section').style.display = 'none';
+      document.getElementById('kline-section').style.display = '';
+      // Re-render kline chart now that container is visible
+      if (klineData) renderKlineChart('kline-chart', klineData, currentOverlay, currentSub);
+    }
+  }
+
+  async function loadMinute() {
+    try {
+      const res = await fetch(`/api/minute/${CODE}`);
+      minuteData = await res.json();
+      if (!minuteData.error && minuteData.times?.length) {
+        renderMinuteChart('minute-chart', minuteData);
+      }
+    } catch (e) {}
+  }
 
   async function loadKline() {
     const res = await fetch(`/api/kline/${CODE}?days=1000`);
@@ -121,7 +165,7 @@
         `${klineData.k[len-1]?.toFixed(1)} / ${klineData.d[len-1]?.toFixed(1)} / ${klineData.j[len-1]?.toFixed(1)}`;
     }
 
-    renderKlineChart('kline-chart', klineData, currentOverlay, currentSub);
+    // K-line chart deferred until tab switch
   }
 
   async function loadFlow() {
@@ -145,6 +189,7 @@
     if (klineData) renderKlineChart('kline-chart', klineData, currentOverlay, currentSub);
   }
 
+  loadMinute();
   loadKline();
   loadFlow();
 </script>

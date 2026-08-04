@@ -7,7 +7,11 @@ from config import DB_URL
 
 
 engine = create_engine(DB_URL, echo=False, connect_args={"check_same_thread": False})
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+# expire_on_commit=False: without it, every commit expires all loaded ORM
+# objects, and worker threads touching stock.code after upsert_batch commits
+# triggered cross-thread lazy reloads -> sqlalchemy InvalidRequestError.
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False,
+                            expire_on_commit=False)
 
 
 class Base(DeclarativeBase):

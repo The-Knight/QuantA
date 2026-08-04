@@ -26,12 +26,33 @@ _original_init = requests.Session.__init__
 def _patched_init(self, *args, **kwargs):
     _original_init(self, *args, **kwargs)
     self.trust_env = False
+    # East Money rejects requests without a browser User-Agent
+    self.headers.setdefault(
+        "User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+    )
 
 
 requests.Session.__init__ = _patched_init
+
+# Also patch the module-level requests.get used by akshare
+_original_get = requests.get
+
+
+def _patched_get(url, *args, **kwargs):
+    kwargs.setdefault("headers", {})
+    kwargs["headers"].setdefault(
+        "User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+    )
+    return _original_get(url, *args, **kwargs)
+
+
+requests.get = _patched_get
 # ---- end proxy patch ----
 
 import argparse
+import time
 from datetime import datetime, date
 import pandas as pd
 import akshare as ak
@@ -56,53 +77,136 @@ FALLBACK_ZERO = {"main_net_inflow", "super_large_inflow", "large_inflow", "mediu
 
 
 def fetch_all_capital_flow(indicator: str = "今日") -> pd.DataFrame:
-    """Fetch market-wide capital flow snapshot from East Money via AKShare.
+    """Fetch market-wide capital flow snapshot from East Money directly.
 
-    Returns DataFrame with columns mapped to English names.
+    Notes
+    -----
+    - Uses push2delay.eastmoney.com: the primary push2.eastmoney.com host
+      drops connections from this network (RemoteDisconnected), while the
+      delay host works. Data is delayed a few minutes, which is fine for
+      post-close updates.
+    - Does NOT use akshare.stock_individual_fund_flow_rank: besides the host
+      issue, that function's column mapping is wrong for "今日" (it treats
+      the *net-ratio* fields as *net-amount* fields). We map fields directly.
+    - Verified identity checks: f62 = f66 + f72 (main = super-large + large),
+      and main inflow ≈ -(medium + small) outflow.
+
+    Field map (East Money clist, indicator="今日"):
+        f12 code | f14 name | f2 close | f3 pct_change
+        f62 main_net_inflow | f184 main net ratio
+        f66 super_large_inflow | f69 super-large net ratio
+        f72 large_inflow      | f75 large net ratio
+        f78 medium_inflow     | f81 medium net ratio
+        f84 small_inflow      | f87 small net ratio
     """
-    print(f"  Fetching {indicator} capital flow ranking from East Money...")
-    df = ak.stock_individual_fund_flow_rank(indicator=indicator)
+    # indicator -> sort fid (unused for "今日" ranking by f62, kept for clarity)
+    fid_map = {"今日": "f62", "3日": "f267", "5日": "f164", "10日": "f174"}
+    fields = (
+        "f12,f14,f2,f3,f62,f184,f66,f69,f72,f75,f78,f81,f84,f87"
+    )
+    url = "https://push2delay.eastmoney.com/api/qt/clist/get"
+    params = {
+        "fid": fid_map.get(indicator, "f62"),
+        "po": "1",
+        "pz": "100",
+        "np": "1",
+        "fltt": "2",
+        "invt": "2",
+        "ut": "bd1d9ddb04089700cf9c27f6f7426281",
+        "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
+        "fields": fields,
+    }
+    session = requests.Session()
+    session.trust_env = False  # bypass broken local proxy
+    session.headers["User-Agent"] = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "Chrome/120.0 Safari/537.36"
+    )
 
-    if df.empty:
-        print("  Warning: empty response from AKShare")
-        return df
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            print(f"  Fetching {indicator} capital flow ranking from East Money...")
+            # Page 1 to get total
+            r = session.get(url, params={**params, "pn": 1}, timeout=15)
+            r.raise_for_status()
+            data = r.json().get("data") or {}
+            total = int(data.get("total") or 0)
+            if total <= 0:
+                print("  Warning: empty response (total=0)")
+                return pd.DataFrame()
 
-    # Keep only mapped columns, rename to English
-    available = {col: eng for col, eng in COLUMN_MAP.items() if col in df.columns}
-    if "代码" not in available:
-        print("  Error: '代码' column not found in API response")
-        print(f"  Available columns: {list(df.columns)}")
-        return pd.DataFrame()
+            diff = list(data.get("diff") or [])
+            total_page = (total + 99) // 100
+            print(f"  Total {total} stocks, {total_page} pages")
 
-    df = df[list(available.keys())].rename(columns=available)
+            for page in range(2, total_page + 1):
+                r = session.get(url, params={**params, "pn": page}, timeout=15)
+                r.raise_for_status()
+                diff.extend((r.json().get("data") or {}).get("diff") or [])
+                time.sleep(0.25)
+                if page % 10 == 0:
+                    print(f"    ...page {page}/{total_page} ({len(diff)} rows)")
 
-    # Normalise code to 6-digit zero-padded string
-    df["code"] = df["code"].astype(str).str.zfill(6)
+            if not diff:
+                print("  Warning: no rows collected")
+                return pd.DataFrame()
 
-    # Ensure float columns exist; fill missing with 0
-    for col in FALLBACK_ZERO:
-        if col not in df.columns:
-            df[col] = 0.0
-        else:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+            df = pd.DataFrame(diff)
+            df = df.rename(columns={
+                "f12": "code",
+                "f62": "main_net_inflow",
+                "f66": "super_large_inflow",
+                "f72": "large_inflow",
+                "f78": "medium_inflow",
+                "f84": "small_inflow",
+            })
+            df["code"] = df["code"].astype(str).str.zfill(6)
 
-    return df
+            for col in FALLBACK_ZERO:
+                if col not in df.columns:
+                    df[col] = 0.0
+                else:
+                    df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+
+            print(f"  Received {len(df)} stocks")
+            return df
+        except Exception as e:
+            last_err = e
+            print(f"  Attempt {attempt}/3 failed: {type(e).__name__}: {str(e)[:120]}")
+            time.sleep(2 * attempt)
+
+    if last_err is not None:
+        raise last_err
+    return pd.DataFrame()
 
 
 def upsert_batch(db, rows: list[dict]):
-    """Batch UPSERT capital_flow rows using SQLite ON CONFLICT syntax."""
-    stmt = sqlite_insert(CapitalFlow).values(rows)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=["code", "date"],
-        set_={
-            "main_net_inflow": stmt.excluded.main_net_inflow,
-            "super_large_inflow": stmt.excluded.super_large_inflow,
-            "large_inflow": stmt.excluded.large_inflow,
-            "medium_inflow": stmt.excluded.medium_inflow,
-            "small_inflow": stmt.excluded.small_inflow,
-        },
-    )
-    db.execute(stmt)
+    """Batch UPSERT capital_flow rows using SQLite ON CONFLICT syntax.
+
+    SQLite caps bound parameters at 999 per statement, so large snapshots
+    (~5500 stocks x 7 cols) are split into batches of 100 rows (700 params).
+    A fresh statement is built per batch: Insert.values() MERGES on repeated
+    calls, so building once with all rows and re-calling values() would grow
+    the statement instead of shrinking it.
+    """
+    if not rows:
+        return
+    BATCH = 100
+    for i in range(0, len(rows), BATCH):
+        chunk = rows[i:i + BATCH]
+        stmt = sqlite_insert(CapitalFlow).values(chunk)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["code", "date"],
+            set_={
+                "main_net_inflow": stmt.excluded.main_net_inflow,
+                "super_large_inflow": stmt.excluded.super_large_inflow,
+                "large_inflow": stmt.excluded.large_inflow,
+                "medium_inflow": stmt.excluded.medium_inflow,
+                "small_inflow": stmt.excluded.small_inflow,
+            },
+        )
+        db.execute(stmt)
     db.commit()
 
 

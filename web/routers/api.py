@@ -104,6 +104,56 @@ def get_kline(code: str, days: int = 250, db: Session = Depends(get_db)):
     return result
 
 
+# ---------- Minute data (time-sharing chart) ----------
+
+@router.get("/minute/{code}")
+def get_minute(code: str):
+    """获取分时数据（来自腾讯财经API）"""
+    try:
+        import requests
+        prefix = "sh" if code.startswith("6") else "sz"
+        symbol = f"{prefix}{code}"
+        url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={symbol}"
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if r.status_code != 200:
+            return {"error": "request failed"}
+        data = r.json()
+        stock_data = data.get("data", {}).get(symbol, {}).get("data", {})
+        if not stock_data:
+            return {"error": "no data"}
+        records = stock_data.get("data", [])
+        prev_close = None
+        # Get prev close from qt data
+        qt = data.get("data", {}).get(symbol, {}).get("qt", {}).get(symbol, [])
+        if len(qt) > 4:
+            try:
+                prev_close = float(qt[4])
+            except (ValueError, IndexError):
+                pass
+        times, prices, volumes, amounts = [], [], [], []
+        for rec in records:
+            parts = rec.split()
+            if len(parts) >= 4:
+                times.append(parts[0])
+                prices.append(float(parts[1]))
+                volumes.append(int(parts[2]))
+                amounts.append(float(parts[3]))
+        # Convert cumulative values to per-minute values
+        for i in range(len(volumes) - 1, 0, -1):
+            volumes[i] = max(0, volumes[i] - volumes[i - 1])
+            amounts[i] = max(0.0, amounts[i] - amounts[i - 1])
+        return {
+            "times": times,
+            "prices": prices,
+            "volumes": volumes,
+            "amounts": amounts,
+            "prev_close": prev_close,
+            "date": stock_data.get("date", ""),
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
 # ---------- Capital flow ----------
 
 @router.get("/fund_flow/{code}")
@@ -211,6 +261,105 @@ class BacktestRequest(BaseModel):
     start_date: str = "2023-01-01"
     end_date: str = "2026-12-31"
     initial_capital: float = 1_000_000
+    trade_on: str = "next_open"   # next_open: signal T -> execute T+1 open; close: same-day close
+    stop_loss_pct: float | None = None
+    take_profit_pct: float | None = None
+    trailing_stop_pct: float | None = None
+    stamp_tax: float | None = None       # None -> config default
+    min_commission: float | None = None  # None -> config default
+
+
+class PortfolioBacktestRequest(BaseModel):
+    codes: list[str] | None = None       # manual stock list
+    top_n: int | None = None             # auto-pick top N by factor score
+    weights: dict | None = None          # screener weights for top_n mode
+    industry: str | None = None          # industry filter for top_n mode
+    strategy: str = "dual_ma"
+    params: dict | None = None
+    start_date: str = "2023-01-01"
+    end_date: str = "2026-12-31"
+    initial_capital: float = 1_000_000
+    trade_on: str = "next_open"
+    stop_loss_pct: float | None = None
+    take_profit_pct: float | None = None
+    trailing_stop_pct: float | None = None
+
+
+@router.post("/portfolio_backtest")
+def run_portfolio_backtest_api(req: PortfolioBacktestRequest, db: Session = Depends(get_db)):
+    """Equal-weight portfolio backtest. Either pass `codes` explicitly or
+    set `top_n` to auto-pick the highest-scoring stocks (same factor engine
+    as /api/screen)."""
+    import pandas as pd
+    from analysis.scoring import compute_factor_scores
+    from strategy.portfolio import run_portfolio_backtest
+    from config import DEFAULT_STAMP_TAX, DEFAULT_MIN_COMMISSION
+
+    # 1) Determine member codes
+    codes = list(req.codes) if req.codes else []
+    if not codes and req.top_n:
+        q = db.query(Stock)
+        if req.industry:
+            q = q.filter(Stock.industry == req.industry)
+        pool = q.all()
+        pool_codes = [s.code for s in pool]
+        if not pool_codes:
+            return {"error": "no stocks match filter"}
+        # Factor scoring only needs the latest ~120 days of kline/flow
+        # (5-day flow, turnover anomaly windows); pulling the full history
+        # (millions of rows) makes this endpoint time out.
+        from datetime import datetime, timedelta
+        latest_date = db.query(DailyKline.date).order_by(DailyKline.date.desc()).first()
+        latest_date = latest_date[0] if latest_date else datetime.now().strftime("%Y-%m-%d")
+        min_date = (datetime.strptime(latest_date, "%Y-%m-%d") - timedelta(days=120)).strftime("%Y-%m-%d")
+        fins = db.query(Financial).filter(Financial.code.in_(pool_codes)).all()
+        kl = (db.query(DailyKline)
+              .filter(DailyKline.code.in_(pool_codes), DailyKline.date >= min_date)
+              .all())
+        fl = (db.query(CapitalFlow)
+              .filter(CapitalFlow.code.in_(pool_codes), CapitalFlow.date >= min_date)
+              .all())
+        df_fin = pd.DataFrame([{"code": f.code, "report_date": f.report_date,
+                                "pe_ttm": f.pe_ttm, "pb": f.pb, "roe": f.roe,
+                                "revenue_yoy": f.revenue_yoy,
+                                "net_profit_yoy": f.net_profit_yoy} for f in fins]) if fins else pd.DataFrame()
+        df_kl = pd.DataFrame([{"code": k.code, "date": k.date, "close": k.close,
+                               "volume": k.volume, "turnover_rate": k.turnover_rate,
+                               "pct_change": k.pct_change} for k in kl]) if kl else pd.DataFrame()
+        df_fl = pd.DataFrame([{"code": f.code, "date": f.date,
+                               "main_net_inflow": f.main_net_inflow} for f in fl]) if fl else pd.DataFrame()
+        scores = compute_factor_scores(df_fin, df_kl, df_fl, weights=req.weights)
+        codes = scores.head(req.top_n)["code"].tolist()
+
+    if not codes:
+        return {"error": "provide codes or top_n"}
+
+    # 2) Fetch klines per member
+    rows = (db.query(DailyKline)
+            .filter(DailyKline.code.in_(codes))
+            .filter(DailyKline.date >= req.start_date)
+            .filter(DailyKline.date <= req.end_date)
+            .order_by(DailyKline.date)
+            .all())
+    data: dict[str, pd.DataFrame] = {}
+    for code in codes:
+        sub = [r for r in rows if r.code == code]
+        if not sub:
+            continue
+        data[code] = pd.DataFrame([{
+            "date": r.date, "open": r.open, "close": r.close,
+            "high": r.high, "low": r.low, "volume": r.volume,
+        } for r in sub])
+
+    # 3) Run portfolio
+    result = run_portfolio_backtest(
+        data, req.strategy, req.params or {}, initial_capital=req.initial_capital,
+        trade_on=req.trade_on, stop_loss_pct=req.stop_loss_pct,
+        take_profit_pct=req.take_profit_pct, trailing_stop_pct=req.trailing_stop_pct,
+        stamp_tax=DEFAULT_STAMP_TAX, min_commission=DEFAULT_MIN_COMMISSION,
+    )
+    result["codes"] = codes
+    return result
 
 
 @router.post("/backtest")
@@ -239,7 +388,14 @@ def run_backtest_api(req: BacktestRequest, db: Session = Depends(get_db)):
 
     params = req.params or {}
     signals = strategy_fn(df, **params)
-    result = run_backtest(df, signals, initial_capital=req.initial_capital)
+    from config import DEFAULT_STAMP_TAX, DEFAULT_MIN_COMMISSION
+    result = run_backtest(df, signals, initial_capital=req.initial_capital,
+                          trade_on=req.trade_on,
+                          stop_loss_pct=req.stop_loss_pct,
+                          take_profit_pct=req.take_profit_pct,
+                          trailing_stop_pct=req.trailing_stop_pct,
+                          stamp_tax=req.stamp_tax if req.stamp_tax is not None else DEFAULT_STAMP_TAX,
+                          min_commission=req.min_commission if req.min_commission is not None else DEFAULT_MIN_COMMISSION)
 
     # Save result
     bt = BacktestResult(
@@ -388,6 +544,74 @@ def index_quotes():
         return {"indices": [], "error": str(e)}
 
 
+# ---------- Realtime quotes ----------
+
+@router.get("/realtime_quotes")
+def realtime_quotes(codes: str = Query(""), db: Session = Depends(get_db)):
+    """获取指定股票的实时行情（优先从缓存读取，无缓存时回退到数据库）"""
+    from scheduler import get_realtime_cache
+    cache = get_realtime_cache()
+    if not codes:
+        return {"quotes": []}
+    code_list = [c.strip().zfill(6) for c in codes.split(",") if c.strip()]
+    result = []
+    for code in code_list:
+        if code in cache:
+            result.append(cache[code])
+        else:
+            # Fallback: join stocks for the name — daily_kline has no name,
+            # and a hard-coded "" here made the watchlist name column blank
+            # whenever the realtime cache was empty (e.g. scheduler not
+            # running, Beijing stocks, newly listed names).
+            row = (
+                db.query(DailyKline, Stock.name)
+                .join(Stock, Stock.code == DailyKline.code)
+                .filter(DailyKline.code == code)
+                .order_by(DailyKline.date.desc())
+                .first()
+            )
+            if row:
+                kline, name = row
+                result.append({
+                    "code": code,
+                    "name": name or "",
+                    "close": round(kline.close, 2) if kline.close else None,
+                    "pct_change": round(kline.pct_change, 2) if kline.pct_change else None,
+                    "change": None,
+                    "volume": kline.volume,
+                    "amount": kline.amount,
+                    "turnover_rate": kline.turnover_rate,
+                })
+    return {"quotes": result}
+
+
+@router.get("/realtime_rankings")
+def realtime_rankings(type: str = Query("gainers"), limit: int = Query(20)):
+    """从缓存的实时行情中取排行榜"""
+    from scheduler import get_realtime_cache
+    cache = get_realtime_cache()
+    if not cache:
+        return {"list": [], "source": "empty"}
+    stocks = [v for v in cache.values() if v.get("pct_change") is not None]
+    if type == "gainers":
+        stocks.sort(key=lambda x: x["pct_change"], reverse=True)
+    elif type == "losers":
+        stocks.sort(key=lambda x: x["pct_change"])
+    elif type == "volume":
+        stocks = [s for s in stocks if s.get("amount") is not None]
+        stocks.sort(key=lambda x: x["amount"], reverse=True)
+    return {"list": stocks[:limit], "source": "realtime"}
+
+
+@router.get("/market_status")
+def market_status():
+    """返回当前市场状态"""
+    from scheduler import is_trading_time
+    return {"trading": is_trading_time()}
+
+
+# ---------- DB overview ----------
+
 @router.get("/db_overview")
 def db_overview(db: Session = Depends(get_db)):
     stock_count = db.query(Stock).count()
@@ -406,4 +630,52 @@ def db_overview(db: Session = Depends(get_db)):
         "financial_records": fin_count,
         "backtest_records": bt_count,
         "latest_kline_date": latest_date[0] if latest_date else None,
+    }
+
+
+# ---------- Backtest history ----------
+
+@router.get("/backtest_history")
+def backtest_history(limit: int = 100, offset: int = 0, db: Session = Depends(get_db)):
+    rows = (
+        db.query(BacktestResult)
+        .order_by(BacktestResult.run_date.desc(), BacktestResult.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return {
+        "total": db.query(BacktestResult).count(),
+        "items": [{
+            "id": r.id,
+            "strategy": r.strategy,
+            "params": r.params,
+            "run_date": r.run_date,
+            "total_return": r.total_return,
+            "annual_return": r.annual_return,
+            "max_drawdown": r.max_drawdown,
+            "sharpe": r.sharpe,
+            "win_rate": r.win_rate,
+            "trade_count": r.trade_count,
+        } for r in rows],
+    }
+
+
+@router.get("/backtest_history/{bt_id}")
+def backtest_history_detail(bt_id: int, db: Session = Depends(get_db)):
+    r = db.query(BacktestResult).filter(BacktestResult.id == bt_id).first()
+    if not r:
+        return {"error": "not found"}
+    return {
+        "id": r.id,
+        "strategy": r.strategy,
+        "params": r.params,
+        "run_date": r.run_date,
+        "total_return": r.total_return,
+        "annual_return": r.annual_return,
+        "max_drawdown": r.max_drawdown,
+        "sharpe": r.sharpe,
+        "win_rate": r.win_rate,
+        "trade_count": r.trade_count,
+        "equity_curve": json.loads(r.equity_curve) if r.equity_curve else [],
     }

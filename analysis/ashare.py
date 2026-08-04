@@ -7,6 +7,9 @@ import numpy as np
 def main_fund_flow_score(df_flow: pd.DataFrame, days: int = 5) -> pd.Series:
     """Rank by cumulative main net inflow over last N days.
 
+    Higher cumulative inflow = higher score: rank(ascending=True, pct=True)
+    gives the largest value the largest pct.
+
     Expects columns: code, date, main_net_inflow.
     Returns Series indexed by code.
     """
@@ -15,7 +18,7 @@ def main_fund_flow_score(df_flow: pd.DataFrame, days: int = 5) -> pd.Series:
     df = df_flow.sort_values("date")
     recent = df.groupby("code").tail(days)
     cum = recent.groupby("code")["main_net_inflow"].sum()
-    return cum.rank(ascending=False, pct=True)
+    return cum.rank(ascending=True, pct=True)
 
 
 def turnover_anomaly_score(df_kline: pd.DataFrame,
@@ -33,7 +36,7 @@ def turnover_anomaly_score(df_kline: pd.DataFrame,
     ma_long = grouped.transform(lambda s: s.rolling(long).mean())
     df["to_ratio"] = ma_short / ma_long.replace(0, np.nan)
     latest = df.groupby("code")["to_ratio"].last()
-    return latest.rank(ascending=False, pct=True)
+    return latest.rank(ascending=True, pct=True)
 
 
 def volume_price_score(df_kline: pd.DataFrame) -> pd.Series:
@@ -49,4 +52,4 @@ def volume_price_score(df_kline: pd.DataFrame) -> pd.Series:
     df["vol_chg5"] = grouped["volume"].pct_change(5)
     df["vp_raw"] = df["price_chg5"] * df["vol_chg5"]
     latest = df.groupby("code")["vp_raw"].last()
-    return latest.rank(ascending=False, pct=True)
+    return latest.rank(ascending=True, pct=True)

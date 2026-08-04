@@ -14,21 +14,59 @@ from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+# ---- bypass broken local proxy (direct connection works) ----
+os.environ.pop("HTTP_PROXY", None)
+os.environ.pop("HTTPS_PROXY", None)
+os.environ.pop("http_proxy", None)
+os.environ.pop("https_proxy", None)
+os.environ["NO_PROXY"] = "*"
 
 import requests
+
+_original_init = requests.Session.__init__
+
+
+def _patched_init(self, *args, **kwargs):
+    _original_init(self, *args, **kwargs)
+    self.trust_env = False
+
+
+requests.Session.__init__ = _patched_init
+# ---- end proxy bypass ----
+
 import pandas as pd
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy import text
 
 from database import SessionLocal, init_db
 from models import Stock, DailyKline
+from kline_utils import upsert_batch
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 API_URL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+# Number of daily bars requested per call. Was 10 — too small: if the DB is
+# more than 10 trading days behind (e.g. the scheduler was off for a while),
+# the gap between the last stored date and "now" is never returned by the
+# API and gets silently skipped (this caused the 2026-07-09~07-20 hole).
+KLINE_COUNT = 60
 
 
-def fetch_one(code: str, market: str) -> list[dict] | None:
-    """Fetch last 10 kline data points from Tencent QQ Finance API."""
+def fetch_one(code: str, market: str, backfill: bool = False) -> list[dict] | None:
+    """Fetch up to KLINE_COUNT kline points from Tencent QQ Finance API.
+
+    Parameters
+    ----------
+    code, market : str
+        Stock identity. BJ stocks are skipped (not on Tencent).
+    backfill : bool
+        False (default): incremental — only return rows newer than the
+        latest row already in DB for this stock.
+        True: force-return all KLINE_COUNT rows regardless of DB state,
+        used to repair historical gaps (e.g. a window that was skipped when
+        the DB was more than 10 trading days behind and the old count=10
+        request never returned it).
+    """
     if market == "bj":
         return None  # Beijing stocks not on Tencent
     prefix = "sh" if market == "sh" else "sz"
@@ -36,7 +74,7 @@ def fetch_one(code: str, market: str) -> list[dict] | None:
     year = datetime.now().year
     try:
         url = (f"{API_URL}?_var=kline_dayqfq{year}"
-               f"&param={symbol},day,{year}-01-01,{year+1}-12-31,10,qfq"
+               f"&param={symbol},day,{year}-01-01,{year+1}-12-31,{KLINE_COUNT},qfq"
                f"&r=0.8205")
         r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=15)
         if r.status_code != 200:
@@ -62,8 +100,42 @@ def fetch_one(code: str, market: str) -> list[dict] | None:
                 "volume": float(item[5]) if isinstance(item[5], (int, float)) else 0,
                 "amount": float(item[8]) * 10000 if len(item) > 8 and item[8] else 0,
             })
-        # Filter: only dates newer than what we already have
-        cutoff = "2026-06-22"
+
+        if backfill:
+            # Keep everything, compute pct_change relative to the DB row just
+            # before the earliest returned date (if any).
+            new_records = records
+            new_records.sort(key=lambda x: x["date"])
+            from sqlalchemy import text as sql_text
+            _db = SessionLocal()
+            try:
+                prev_close = _db.execute(sql_text(
+                    "SELECT close FROM daily_kline WHERE code=:c AND date < :d "
+                    "ORDER BY date DESC LIMIT 1"),
+                    {"c": code, "d": new_records[0]["date"]}).scalar()
+            finally:
+                _db.close()
+            prev_close = prev_close or 0.0
+            for j in range(len(new_records)):
+                if prev_close > 0:
+                    new_records[j]["pct_change"] = round(
+                        (new_records[j]["close"] - prev_close) / prev_close * 100, 2)
+                else:
+                    new_records[j]["pct_change"] = 0.0
+                prev_close = new_records[j]["close"]
+            for r_ in new_records:
+                r_["turnover_rate"] = 0.0
+                r_["amplitude"] = round((r_["high"] - r_["low"]) / r_["close"] * 100, 2)
+            return new_records
+
+        # Incremental: only dates newer than what we already have
+        from sqlalchemy import text as sql_text
+        _db = SessionLocal()
+        try:
+            latest = _db.execute(sql_text("SELECT MAX(date) FROM daily_kline WHERE code=:code"), {"code": code}).scalar()
+        finally:
+            _db.close()
+        cutoff = latest or "2020-01-01"
         new_records = [r for r in records if r["date"] > cutoff]
         if not new_records:
             return None
@@ -87,43 +159,32 @@ def fetch_one(code: str, market: str) -> list[dict] | None:
         return None
 
 
-def upsert_batch(db, rows: list[dict]):
-    """Batch UPSERT kline rows."""
-    stmt = sqlite_insert(DailyKline)
-    stmt = stmt.values(rows)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=["code", "date"],
-        set_={
-            "open": stmt.excluded.open,
-            "close": stmt.excluded.close,
-            "high": stmt.excluded.high,
-            "low": stmt.excluded.low,
-            "volume": stmt.excluded.volume,
-            "amount": stmt.excluded.amount,
-            "turnover_rate": stmt.excluded.turnover_rate,
-            "amplitude": stmt.excluded.amplitude,
-            "pct_change": stmt.excluded.pct_change,
-        },
-    )
-    db.execute(stmt)
-    db.commit()
-
-
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="Tencent kline update")
+    parser.add_argument("--limit", type=int, default=0, help="Only first N stocks")
+    parser.add_argument("--backfill", action="store_true",
+                        help="Force refetch last %d days for every stock "
+                             "(repairs historical gaps, UPSERT overwrites)" % KLINE_COUNT)
+    args = parser.parse_args()
+
     init_db()
     db = SessionLocal()
 
     try:
         stocks = db.query(Stock).order_by(Stock.code).all()
+        if args.limit > 0:
+            stocks = stocks[:args.limit]
 
-        print(f"Fetching kline for {len(stocks)} stocks...")
+        mode = "BACKFILL" if args.backfill else "incremental"
+        print(f"Fetching kline ({mode}) for {len(stocks)} stocks...")
 
         t0 = time.time()
         all_rows, done, failed, total_rows = [], 0, 0, 0
 
         for i, s in enumerate(stocks):
             try:
-                records = fetch_one(s.code, s.market)
+                records = fetch_one(s.code, s.market, backfill=args.backfill)
                 if records:
                     all_rows.extend(records)
                     done += 1

@@ -8,34 +8,39 @@ def pe_score(series: pd.Series) -> pd.Series:
     """Lower PE = higher score (rank). Negative PE excluded."""
     s = series.copy()
     s[s <= 0] = np.nan
-    return s.rank(ascending=True, pct=True)  # low PE → high percentile
+    # ascending=False: smallest PE gets the largest pct-rank (= highest score)
+    return s.rank(ascending=False, pct=True)
 
 
 def pb_score(series: pd.Series) -> pd.Series:
     """Lower PB = higher score."""
     s = series.copy()
     s[s <= 0] = np.nan
-    return s.rank(ascending=True, pct=True)
+    return s.rank(ascending=False, pct=True)
 
 
 def roe_score(series: pd.Series) -> pd.Series:
-    """Higher ROE = higher score."""
-    return series.rank(ascending=False, pct=True)
+    """Higher ROE = higher score.
+
+    Note: rank(ascending=True, pct=True) gives the LARGEST value the
+    largest pct (rank=n -> pct=1.0). ascending=False would invert it.
+    """
+    return series.rank(ascending=True, pct=True)
 
 
 def revenue_growth_score(series: pd.Series) -> pd.Series:
     """Higher revenue YoY growth = higher score."""
-    return series.rank(ascending=False, pct=True)
+    return series.rank(ascending=True, pct=True)
 
 
 def profit_growth_score(series: pd.Series) -> pd.Series:
     """Higher net profit YoY growth = higher score."""
-    return series.rank(ascending=False, pct=True)
+    return series.rank(ascending=True, pct=True)
 
 
 def gross_margin_score(series: pd.Series) -> pd.Series:
     """Higher gross margin = higher score."""
-    return series.rank(ascending=False, pct=True)
+    return series.rank(ascending=True, pct=True)
 
 
 def calc_dynamic_pe_pb(

@@ -1,17 +1,20 @@
+# QuantA 依赖清单（2026-08-04 清理版）
+# 已移除（代码零引用，可随时恢复）：
+#   matplotlib / openpyxl / tabulate / pydantic-settings
+# 已去重：Jinja2 原重复两行
+# 新增：pytest（tests/ 单元测试）
+
 akshare>=1.18
 pandas>=2.0
 numpy>=2.0
-matplotlib>=3.8
 fastapi>=0.110
 uvicorn>=0.27
 sqlalchemy>=2.0
 pydantic>=2.0
-pydantic-settings>=2.0
 Jinja2>=3.1
-jinja2>=3.1
 beautifulsoup4>=4.12
 lxml>=5.0
 requests>=2.31
-openpyxl>=3.1
-tabulate>=0.9
 tqdm>=4.66
+apscheduler>=3.10
+pytest>=8.0

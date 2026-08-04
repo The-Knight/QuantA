@@ -4,8 +4,9 @@
 <div class="container-fluid px-4 pt-4 pb-3">
   <!-- Header -->
   <div class="d-flex justify-content-between align-items-center mb-4">
-    <div>
+    <div class="d-flex align-items-center gap-3">
       <h4 class="mb-1" style="font-weight:700;color:#1a237e;">市场概览</h4>
+      <span id="market-status" class="badge" style="font-size:.75rem;"></span>
       <small class="text-muted" id="overview-date"></small>
     </div>
   </div>
@@ -53,6 +54,25 @@
   <!-- Index Quotes -->
   <div class="section-title">指数行情</div>
   <div class="row g-3 mb-4" id="index-quotes"></div>
+
+  <!-- Watchlist -->
+  <div class="section-title d-flex align-items-center">
+    自选股
+    <span class="ms-2" style="position:relative;">
+      <input type="text" id="wl-search" placeholder="输入代码添加" style="width:140px;font-size:.82rem;border-radius:6px;border:1px solid #ddd;padding:4px 8px;" autocomplete="off">
+      <div id="wl-suggestions" class="dropdown-menu" style="width:200px;max-height:200px;overflow:auto;"></div>
+    </span>
+  </div>
+  <div class="card p-0 mb-4">
+    <div class="table-responsive">
+      <table class="table table-hover data-table mb-0">
+        <thead><tr><th>代码</th><th>名称</th><th class="text-end">最新价</th><th class="text-end">涨跌幅</th><th class="text-end">成交额</th><th class="text-end" style="width:50px;">操作</th></tr></thead>
+        <tbody id="watchlist-body">
+          <tr><td colspan="6" class="text-center text-muted py-3">暂无自选股，请在上方搜索添加</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
 
   <!-- Three Rankings Side by Side -->
   <div class="row g-3">
@@ -110,10 +130,23 @@
   .index-close { font-size: 1.5rem; font-weight: 700; font-family: "SF Mono", "Cascadia Code", "Consolas", monospace; margin: 4px 0; }
   .index-change { font-size: .85rem; font-family: monospace; }
   .index-vol { font-size: .75rem; color: #999; margin-top: 8px; }
+  .status-trading { background: #e8f5e9; color: #2e7d32; }
+  .status-closed { background: #f5f5f5; color: #999; }
 </style>
 {% endblock %}
 {% block extra_js %}
 <script>
+  let _autoRefreshTimers = [];
+
+  function isTradingHours() {
+    const now = new Date();
+    const day = now.getDay();
+    if (day === 0 || day === 6) return false;
+    const h = now.getHours(), m = now.getMinutes();
+    const t = h * 60 + m;
+    return (t >= 540 && t <= 900); // 9:00-15:00
+  }
+
   function formatAmount(val) {
     if (val >= 1e12) return (val / 1e12).toFixed(2) + '万亿';
     if (val >= 1e8) return (val / 1e8).toFixed(2) + '亿';
@@ -135,20 +168,29 @@
       return `<tr>
         <td class="text-muted">${i + 1}</td>
         <td><a href="/stock/${s.code}" style="font-weight:500;font-size:.85rem;">${s.code}</a></td>
-        <td style="font-size:.85rem;">${s.name}</td>
+        <td style="font-size:.85rem;">${s.name || s.code || '--'}</td>
         <td class="text-end" style="font-family:monospace;font-size:.82rem;">${s.close != null ? s.close.toFixed(2) : '--'}</td>
         ${lastCol}
       </tr>`;
     }).join('');
   }
 
-  async function loadOverview() {
-    const res = await fetch('/api/market_overview');
-    const d = await res.json();
-    document.getElementById('overview-date').textContent = '数据日期：' + (d.today || '--');
-    renderList('rank-gainers', d.top_gainers, false);
-    renderList('rank-losers', d.top_losers, false);
-    renderList('rank-volume', d.top_volume, true);
+  async function updateMarketStatus() {
+    const badge = document.getElementById('market-status');
+    try {
+      const res = await fetch('/api/market_status');
+      const d = await res.json();
+      if (d.trading) {
+        badge.className = 'badge status-trading';
+        badge.textContent = '交易中 ●';
+      } else {
+        badge.className = 'badge status-closed';
+        badge.textContent = '已收盘 ○';
+      }
+    } catch (e) {
+      badge.className = 'badge status-closed';
+      badge.textContent = '已收盘 ○';
+    }
   }
 
   async function loadIndexQuotes() {
@@ -165,7 +207,6 @@
         const pct = idx.pct_change || 0;
         const isUp = pct >= 0;
         const colorClass = isUp ? 'text-up' : 'text-down';
-        const bgColor = isUp ? '#fdecea' : '#e8f5e9';
         const sign = isUp ? '+' : '';
         const amountStr = idx.amount ? formatAmount(idx.amount) : '--';
         return `<div class="col">
@@ -187,6 +228,131 @@
     }
   }
 
+  async function loadRealtimeRankings() {
+    const types = ['gainers', 'losers', 'volume'];
+    for (const t of types) {
+      try {
+        const res = await fetch(`/api/realtime_rankings?type=${t}&limit=20`);
+        const d = await res.json();
+        if (d.list && d.list.length > 0) {
+          renderList(`rank-${t}`, d.list, t === 'volume');
+        }
+      } catch (e) {}
+    }
+  }
+
+  async function loadOverview() {
+    const res = await fetch('/api/market_overview');
+    const d = await res.json();
+    document.getElementById('overview-date').textContent = '数据日期：' + (d.today || '--');
+    renderList('rank-gainers', d.top_gainers, false);
+    renderList('rank-losers', d.top_losers, false);
+    renderList('rank-volume', d.top_volume, true);
+  }
+
+  function startAutoRefresh() {
+    _autoRefreshTimers.forEach(t => clearInterval(t));
+    _autoRefreshTimers = [];
+    if (!isTradingHours()) return;
+    _autoRefreshTimers.push(setInterval(loadIndexQuotes, 10000));
+    _autoRefreshTimers.push(setInterval(loadRealtimeRankings, 30000));
+    _autoRefreshTimers.push(setInterval(updateMarketStatus, 30000));
+  }
+
+  function stopAutoRefresh() {
+    _autoRefreshTimers.forEach(t => clearInterval(t));
+    _autoRefreshTimers = [];
+  }
+
+  // ========== Watchlist ==========
+  function getWatchlist() {
+    try { return JSON.parse(localStorage.getItem('quanta_watchlist') || '[]'); } catch(e) { return []; }
+  }
+  function setWatchlist(codes) {
+    localStorage.setItem('quanta_watchlist', JSON.stringify(codes));
+  }
+
+  async function renderWatchlist() {
+    const codes = getWatchlist();
+    const tbody = document.getElementById('watchlist-body');
+    if (!codes.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">暂无自选股，请在上方搜索添加</td></tr>';
+      return;
+    }
+    try {
+      const res = await fetch('/api/realtime_quotes?codes=' + codes.join(','));
+      const d = await res.json();
+      const quotes = d.quotes || [];
+      if (!quotes.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">暂无数据</td></tr>';
+        return;
+      }
+      tbody.innerHTML = quotes.map(q => {
+        const pct = q.pct_change;
+        const amt = q.amount ? formatAmount(q.amount) : '--';
+        const name = q.name || q.code || '--';
+        const pctCell = pct != null
+          ? `<span class="${pct >= 0 ? 'badge-up' : 'badge-down'}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span>`
+          : '<span class="text-muted">--</span>';
+        return `<tr>
+          <td><a href="/stock/${q.code}" style="font-weight:500;">${q.code}</a></td>
+          <td>${name}</td>
+          <td class="text-end" style="font-family:monospace;">${q.close != null ? q.close.toFixed(2) : '--'}</td>
+          <td class="text-end">${pctCell}</td>
+          <td class="text-end" style="font-family:monospace;font-size:.85rem;">${amt}</td>
+          <td class="text-end"><button class="btn btn-sm btn-outline-danger" style="padding:2px 6px;font-size:.75rem;" onclick="removeFromWatchlist('${q.code}')">删除</button></td>
+        </tr>`;
+      }).join('');
+    } catch (e) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">加载失败</td></tr>';
+    }
+  }
+
+  function addToWatchlist(code) {
+    const codes = getWatchlist();
+    if (!codes.includes(code)) {
+      codes.push(code);
+      setWatchlist(codes);
+      renderWatchlist();
+    }
+  }
+
+  function removeFromWatchlist(code) {
+    const codes = getWatchlist().filter(c => c !== code);
+    setWatchlist(codes);
+    renderWatchlist();
+  }
+
+  async function loadWlSuggestions() {
+    const q = document.getElementById('wl-search').value.trim();
+    const box = document.getElementById('wl-suggestions');
+    if (q.length < 1) { box.style.display = 'none'; return; }
+    const res = await fetch('/api/search?q=' + encodeURIComponent(q));
+    const data = await res.json();
+    if (!data.length) { box.style.display = 'none'; return; }
+    box.innerHTML = data.slice(0, 8).map(s =>
+      `<a class="dropdown-item" href="#" style="font-size:.85rem;" onclick="event.preventDefault();addToWatchlist('${s.code}');document.getElementById('wl-search').value='';document.getElementById('wl-suggestions').style.display='none';">${s.code} ${s.name}</a>`
+    ).join('');
+    box.style.display = 'block';
+  }
+
+  let _wlQt;
+  document.getElementById('wl-search').addEventListener('input', () => {
+    clearTimeout(_wlQt);
+    _wlQt = setTimeout(loadWlSuggestions, 300);
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#wl-search') && !e.target.closest('#wl-suggestions'))
+      document.getElementById('wl-suggestions').style.display = 'none';
+  });
+
+  renderWatchlist();
+  // Refresh watchlist with realtime data in trading hours
+  if (isTradingHours()) {
+    _autoRefreshTimers.push(setInterval(renderWatchlist, 30000));
+  }
+
+  // ========== Quick Search ==========
   async function loadQuickSuggestions() {
     const code = document.getElementById('quick-code').value.trim();
     const box = document.getElementById('quick-suggestions');
@@ -218,7 +384,9 @@
     if (e.key === 'Enter') quickGo();
   });
 
+  updateMarketStatus();
   loadOverview();
   loadIndexQuotes();
+  startAutoRefresh();
 </script>
 {% endblock %}

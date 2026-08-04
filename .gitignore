@@ -38,11 +38,23 @@ ENV/
 *.sqlite
 *.sqlite3
 
+# Database backups (e.g. quant.db.bak-20260803 — not matched by *.db above)
+*.db.bak-*
+*.db.backup
+*.db.old
+
 # Data cache
 data_cache/
 
 # Logs
 *.log
+logs/
+
+# AI assistant workspace (project memory, local notes)
+.workbuddy/
+
+# IDE / tooling
+.trae/
 
 # OS
 .DS_Store

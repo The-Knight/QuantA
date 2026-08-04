@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}QuantA - 回测历史{% endblock %}
+{% block content %}
+<div class="container-fluid p-4">
+  <h4 class="mb-3">回测历史</h4>
+  <div class="card p-3">
+    <div class="table-responsive">
+      <table class="table table-sm data-table">
+        <thead>
+          <tr><th>#</th><th>策略</th><th>参数</th><th>运行日期</th><th>总收益%</th><th>年化%</th><th>最大回撤%</th><th>夏普</th><th>胜率%</th><th>交易数</th><th></th></tr>
+        </thead>
+        <tbody id="history-tbody">
+          <tr><td colspan="11" class="text-center text-muted">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Detail modal -->
+  <div class="modal fade" id="detail-modal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h6 class="modal-title" id="detail-title">回测详情</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row g-3 mb-3" id="detail-metrics"></div>
+          <div id="detail-chart" style="height:340px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+  async function loadHistory() {
+    const res = await fetch('/api/backtest_history?limit=200');
+    const data = await res.json();
+    const tbody = document.getElementById('history-tbody');
+    if (!data.items?.length) {
+      tbody.innerHTML = '<tr><td colspan="11" class="text-center text-muted">暂无回测记录</td></tr>';
+      return;
+    }
+    tbody.innerHTML = data.items.map(r => `
+      <tr>
+        <td>${r.id}</td>
+        <td>${r.strategy}</td>
+        <td class="text-muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${r.params || ''}</td>
+        <td>${r.run_date}</td>
+        <td class="${r.total_return >= 0 ? 'text-up' : 'text-down'}">${(r.total_return??0).toFixed(2)}</td>
+        <td>${(r.annual_return??0).toFixed(2)}</td>
+        <td class="text-down">${(r.max_drawdown??0).toFixed(2)}</td>
+        <td>${(r.sharpe??0).toFixed(3)}</td>
+        <td>${(r.win_rate??0).toFixed(1)}</td>
+        <td>${r.trade_count}</td>
+        <td><button class="btn btn-sm btn-outline-primary" onclick="showDetail(${r.id})">净值曲线</button></td>
+      </tr>`).join('');
+  }
+
+  async function showDetail(id) {
+    const res = await fetch('/api/backtest_history/' + id);
+    const r = await res.json();
+    if (r.error) { alert(r.error); return; }
+    document.getElementById('detail-title').textContent =
+      `回测 #${r.id} · ${r.strategy} · ${r.run_date}`;
+    document.getElementById('detail-metrics').innerHTML = `
+      <div class="col-md-2"><div class="card stat-card"><div class="value">${(r.total_return??0).toFixed(2)}</div><div class="label">总收益%</div></div></div>
+      <div class="col-md-2"><div class="card stat-card"><div class="value">${(r.annual_return??0).toFixed(2)}</div><div class="label">年化%</div></div></div>
+      <div class="col-md-2"><div class="card stat-card"><div class="value text-down">${(r.max_drawdown??0).toFixed(2)}</div><div class="label">最大回撤%</div></div></div>
+      <div class="col-md-2"><div class="card stat-card"><div class="value">${(r.sharpe??0).toFixed(3)}</div><div class="label">夏普</div></div></div>
+      <div class="col-md-2"><div class="card stat-card"><div class="value">${(r.win_rate??0).toFixed(1)}</div><div class="label">胜率%</div></div></div>
+      <div class="col-md-2"><div class="card stat-card"><div class="value">${r.trade_count}</div><div class="label">交易数</div></div></div>`;
+    const ec = r.equity_curve || [];
+    const chart = echarts.init(document.getElementById('detail-chart'));
+    chart.setOption({
+      tooltip: {trigger:'axis'},
+      xAxis: {type:'category', data: ec.map(e=>e.date), axisLabel:{fontSize:10}},
+      yAxis: {type:'value', name:'净值', min:'dataMin'},
+      series: [{type:'line', data: ec.map(e=>e.value), lineStyle:{width:1.5}, areaStyle:{opacity:0.1}, symbol:'none'}],
+      grid: {left:60, right:20, top:20, bottom:30},
+      dataZoom: [{type:'inside'}],
+    });
+    new bootstrap.Modal(document.getElementById('detail-modal')).show();
+  }
+
+  loadHistory();
+</script>
+{% endblock %}
